@@ -35,7 +35,10 @@ _ABBR = {'dr', 'mr', 'mrs', 'ms', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'e.g', 
 _STOP = set('''a an the and or but if then than so of to in on at by for from with without into onto over under about as is are was were be been being am
 do does did done have has had having i you he she it we they me him her us them my your his its our their this that these those there here who whom which what when where why how
 very just also too own can could will would shall should may might must need dare up down out off again further once
-because while until although though whether either neither'''.split())
+because while until although though whether either neither
+في من على الى إلى عن مع هذا هذه التي الذي ان أن إن كان كانت يكون تكون قد ثم او أو بل كل بين عند بعد قبل تحت فوق حول عبر دون منذ حتى لو كيف لماذا متى أين اين'''.split())
+_ARABIC_DIACRITICS = re.compile(r'[\u0640\u064b-\u065f\u0670\u06d6-\u06ed]')
+_ARABIC_DIGITS = str.maketrans('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٪٫', '01234567890123456789%.')
 _CJK = re.compile(r'[㐀-䶿一-鿿豈-﫿]')
 _CJK_K = 6          # 中文字 gram 长度(v2:8→6,随机编辑率标定下与英文 5 词 gram 灵敏度最接近)
 _LIST = re.compile(r'^\s*(?:[-*•·▪]|\d{1,3}[.)、:：]|[a-zA-Z][.)]|[①-⑩]|\(\d{1,3}\)|#+\s)')
@@ -74,8 +77,8 @@ def _join_soft_wraps(para):
 
 
 def _split_en(seg):
-    """英文分句:在 [.!?] + 可选闭引号/括号 + 空白 处切;不切:缩写(Dr. Oct. e.g. U.S.)、单字母首字母、行首列表序号("1." "a.")。"""
-    parts = re.split(r'(?<=[.!?])([' + re.escape(_CLOSE) + r']*)(\s+)', seg)
+    """英文与阿拉伯文分句:在 [.!?؟؛] + 可选闭引号/括号 + 空白 处切;不切:缩写(Dr. Oct. e.g. U.S.)、单字母首字母、行首列表序号("1." "a.")。"""
+    parts = re.split(r'(?<=[.!?؟؛])([' + re.escape(_CLOSE) + r']*)(\s+)', seg)
     out = []; buf = ''
     i = 0
     while i < len(parts):
@@ -83,7 +86,7 @@ def _split_en(seg):
         buf += text + q
         if ws:
             prev = text.rstrip(); toks = prev.split(); last = toks[-1] if toks else ''
-            core = last.rstrip('.!?').lower()
+            core = last.rstrip('.!?؟؛').lower()
             is_abbr = prev.endswith('.') and (core in _ABBR or re.fullmatch(r'[a-z]', core) is not None or re.fullmatch(r'(?:[a-z]\.)+[a-z]?', core) is not None)
             is_marker = prev.endswith('.') and len(buf.split()) == 1 and re.fullmatch(r'[0-9]{1,3}|[a-z]|[ivx]{1,4}', core) is not None
             if is_abbr or is_marker:
@@ -97,7 +100,7 @@ def _split_en(seg):
 
 
 def sentences(t):
-    """分句。段落(空行)是边界;段内软换行拼接;中文按 。!?; 切,英文按缩写感知规则切,混排段两套都切。
+    """分句。段落(空行)是边界;段内软换行拼接;中文按 。!?; 切,英文/阿拉伯文按缩写感知规则切,混排段两套都切。
        过滤掉碎片(英文 <3 词、中文 <4 字)。"""
     t = strip_markup(t).strip()
     if not t:
@@ -110,7 +113,7 @@ def sentences(t):
                 pc = pc.strip()
                 if not pc:
                     continue
-                out += _split_en(pc) if re.search(r'[.!?]', pc) else [pc]
+                out += _split_en(pc) if re.search(r'[.!?؟؛]', pc) else [pc]
     res = []
     for s in out:
         s = s.strip()
@@ -126,9 +129,15 @@ def sentences(t):
 _QUOTE = str.maketrans({'’': "'", '‘': "'", '`': "'", '´': "'"})
 
 
+def _norm_ar(t):
+    s = _ARABIC_DIACRITICS.sub('', (t or '')).translate(_ARABIC_DIGITS)
+    return re.sub(r'[أإآٱ]', 'ا', s)
+
+
 def _words(t):
-    """小写英文词/数字串;弯撇号(don’t)先归一成直撇号,否则同一个词在两边切成不同 token(审计 C1)。"""
-    return re.findall(r"[a-z0-9']+", (t or '').lower().translate(_QUOTE))
+    """小写英文词/阿拉伯词/数字串;弯撇号(don’t)先归一成直撇号,阿拉伯语去音符并归一字母(审计 C1 + Arabic RTL)。"""
+    norm = _norm_ar((t or '').lower().translate(_QUOTE))
+    return re.findall(r"[a-z0-9'\u0621-\u064a]+", norm)
 
 
 def tokens(t):
@@ -240,12 +249,13 @@ def lcs_content(draft, out):
 
 def skeleton(t):
     """抹掉实词,只留虚词 + 标点 + 数字位。同义替换时骨架一字不变,所以它抓得住 copy 漏掉的那类抄。
-       中文返回 None:虚词骨架在中文失效(没有英文那样干净的虚词表),退回纯 copy —— 已知缺口,别假装填上。"""
+       支持英文与阿拉伯文虚词骨架;中文返回 None。"""
     if _CJK.search(t or ''):
         return None
     out = []
-    for w in re.findall(r"[A-Za-z']+|[0-9][0-9,.%$]*|[^\sA-Za-z0-9]", t or ''):
-        if re.match(r"[A-Za-z']", w):
+    norm = _norm_ar(t or '')
+    for w in re.findall(r"[A-Za-z'\u0621-\u064a]+|[0-9][0-9,.%$]*|[^\sA-Za-z0-9\u0621-\u064a]", norm):
+        if re.match(r"[A-Za-z'\u0621-\u064a]", w):
             out.append(w.lower() if w.lower() in _STOP else 'W')
         elif re.match(r'[0-9]', w):
             out.append('N')
@@ -331,9 +341,10 @@ _FACT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+|https?://\S+|www\.\S+|\d+(?:[.,:/-
 
 
 def facts(t):
-    """硬事实 token:邮箱、网址、数字(含 1,200 / 3.5 / 2019-2021 / 12%)、全大写缩写(DOD、CCL2)。数字去千分位逗号。"""
+    """硬事实 token:邮箱、网址、数字(含 1,200 / 3.5 / 2019-2021 / 12% 与阿拉伯数字 ٩٨.٥٪ / ٢٠٢٦)、全大写缩写(DOD、CCL2)。数字去千分位逗号。"""
     out = set()
-    for m in _FACT.findall(t or ''):
+    norm = _norm_ar(t or '')
+    for m in _FACT.findall(norm):
         x = m.rstrip('.,;:)')
         if re.fullmatch(r'\d+(?:[.,:/-]\d+)*%?', x):
             x = x.replace(',', '')
@@ -348,7 +359,7 @@ def fact_recall(draft, out):
     fd = facts(draft)
     if not fd:
         return 1.0
-    fo = facts(out); on = re.sub(r'\s+', '', (out or '').lower())
+    fo = facts(out); on = re.sub(r'\s+', '', _norm_ar(out or '').lower())
     return sum(1 for x in fd if x in fo or x.replace(',', '') in on) / len(fd)
 
 
